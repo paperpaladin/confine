@@ -122,11 +122,73 @@ those are attacker-controlled.
            installed permit everything, and confine's output is required
            to contain no word suggesting it knows what any filter
            permits.
-- [ ] 05 a constructed-process test rig: unshare and setpriv build a
+- [x] 05 a constructed-process test rig: unshare and setpriv build a
       target with known confinement, confine reports it, the suite
       compares
       why: oracle 1, and the one that makes every later item cheap to
            check.
+      files: t/cmp.py t/run.sh confine.c
+      proves: fifteen constructed states, each built once and counted,
+              each read field by field. Every capability set, the uid
+              line, the name, no_new_privs, the seccomp mode and filter
+              count, and every namespace link the kernel lists under
+              /proc/PID/ns rather than a list of our own. 297 assertions.
+              Capability names are turned back into a bitmask using
+              /usr/include/linux/capability.h, so caps.h is not its own
+              oracle: a name decoded one bit out stops matching. The
+              mask and the number of words are both required, because a
+              bit named twice gives the right mask.
+      found: the rig has to be checked against the kernel separately
+             from confine, and that is most of the value. t/cmp.py
+             states each rig's intent as /proc fields and tests those
+             with confine not involved. Deleting one unshare flag gives
+             seven failures all reading "declared ns:uts is moved, got
+             same"; without that half the namespace comparison still
+             passes, because confine and /proc agree about the namespace
+             the rig failed to leave.
+             setpriv --ambient-caps +chown exits 0 unprivileged and
+             raises nothing. CapAmb stays 0000000000000000. A rig built
+             on it declares a state it does not have, and the intent
+             check is the only thing that says so.
+             The pid on a target's own ready line is its pid inside its
+             own pid namespace, which is 1 under unshare --pid, so
+             reading /proc/1 inspects this container's init instead. The
+             rig resolves the outer pid from the launcher's children and
+             every rig asserts Name=seccompd, which is what catches a
+             resolution landing on the wrong process: with the children
+             read broken, 66 assertions fail and the first is
+             "declared Name is seccompd, got unshare".
+             unshare --fork BLOCKS SIGINT and SIGTERM while waiting for
+             its child (SigBlk 0000000000004002), and the child is pid 1
+             of its own pid namespace, which discards any signal from an
+             ancestor namespace it has no handler for. So the obvious
+             kill left both processes alive and the suite sat in wait
+             with no output for as long as it was given. SIGKILL, target
+             first.
+             ns_time_for_children was being compared against nothing
+             until the kernel's own directory listing became the list:
+             dropping the last NS_KIND entry now fails 15 assertions.
+      BLOCKED here, measured rather than guessed, uid 1000 in a podman
+             container with CapEff 0000000000000000:
+             unshare of cgroup, ipc, mnt, net, pid, time or uts on its
+             own: "unshare: unshare failed: Operation not permitted".
+             All seven succeed in combination with --user, which is
+             permitted unprivileged, so the rig builds every kind that
+             way and none of them is actually out of reach.
+             setpriv --bounding-set -chown: "setpriv: apply bounding
+             set: Operation not permitted". Works inside unshare --user
+             --map-root-user, which is how the rig drops a bounding bit.
+             setpriv --inh-caps +chown: "setpriv: apply capabilities:
+             Operation not permitted". Same remedy.
+             setpriv --reuid 0: "setpriv: setresuid failed: Operation
+             not permitted". Inside --map-root-user, --reuid 1000 gives
+             "setpriv: setresuid failed: Invalid argument", because only
+             uid 0 is mapped there. No rig varies the uid.
+             getpcaps and capsh are not installed, so a constructed
+             process's capability sets have no oracle outside /proc and
+             the kernel header. The suite prints a SKIP saying so.
+             /proc/1/ns stays unreadable, so "shared with init" is still
+             unavailable; item 03 already records that.
 - [ ] 06 `confine -- CMD`: run a command and measure its reach
       why: the first `measured` output, and the first time the tool says
            something no existing tool says.

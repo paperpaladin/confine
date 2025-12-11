@@ -26,6 +26,51 @@
 
 #define LINEMAX 4096
 
+#ifdef CONFINE_OVERREAD
+/* Four one-past-the-end reads, planted on purpose and compiled only by
+ * the sanitizer case in t/run.sh. Which one runs is chosen by the
+ * CONFINE_OVERREAD environment variable, and the index is volatile so
+ * the read is not folded away before the sanitizer can see it.
+ *
+ *   exact   past an allocation holding exactly one /proc line
+ *   big     past the line's DATA while still inside the 4096-byte stack
+ *           buffer that holds it, which is the shape this collection has
+ *           found twenty-one times
+ *   table   past CAP_NAME, which has static storage: no allocation size
+ *           reaches that one
+ *   stack   past a small stack array, as a control, so a silent run
+ *           cannot be mistaken for a sanitizer that was never on
+ *
+ * Reasoning about which of these the sanitizer sees gives the wrong
+ * answer, which is why they are here to be run instead. */
+static void overread(const char *exact)
+{
+	const char *which = getenv("CONFINE_OVERREAD");
+	volatile size_t i;
+
+	if (!which)
+		return;
+	if (!strcmp(which, "exact")) {
+		i = strlen(exact) + 1;
+		printf("overread exact: %d\n", exact[i]);
+	} else if (!strcmp(which, "big")) {
+		char big[LINEMAX];
+
+		snprintf(big, sizeof big, "%s", exact);
+		i = strlen(big) + 1;
+		printf("overread big: %d\n", big[i]);
+	} else if (!strcmp(which, "table")) {
+		i = CAP_COUNT;
+		printf("overread table: %p\n", (const void *)CAP_NAME[i]);
+	} else if (!strcmp(which, "stack")) {
+		char small[8] = "1234567";
+
+		i = sizeof small;
+		printf("overread stack: %d\n", small[i]);
+	}
+}
+#endif
+
 /* The status file is written by the kernel, but a process chooses its own
  * name, and that name reaches us through /proc/PID/status as "Name:". So
  * the parser is written for hostile input even though most of the file is
@@ -42,10 +87,27 @@ static int status_field(const char *pid, const char *key, char *out, size_t n)
 	if (!(f = fopen(path, "r")))
 		return -1;
 	while (fgets(line, sizeof line, f)) {
+		char *exact;
+
 		if (strncmp(line, key, klen) || line[klen] != ':')
 			continue;
+		/* The line arrives in a 4096-byte stack buffer and is about
+		 * thirty bytes long, which is the shape that turns the
+		 * sanitizer off: a read past the end of the DATA is still far
+		 * inside the BUFFER and crosses no redzone. Parsing out of an
+		 * allocation the size of the line means such a read is seen.
+		 * Measured, not assumed: t/run.sh plants one of each and
+		 * records what the sanitizer did. */
+		if (!(exact = strdup(line)))
+			break;
 		{
-			const char *p = line + klen + 1;
+			/* One place names the buffer this parse reads from,
+			 * and the planted read is given the same one. Putting
+			 * the parse back on `line` therefore takes the plant
+			 * with it, and the sanitizer case goes quiet rather
+			 * than staying green over a buffer it cannot see. */
+			const char *base = exact;
+			const char *p = base + klen + 1;
 			size_t i = 0;
 
 			while (*p == ' ' || *p == '\t')
@@ -56,7 +118,11 @@ static int status_field(const char *pid, const char *key, char *out, size_t n)
 			}
 			out[i] = 0;
 			found = 1;
+#ifdef CONFINE_OVERREAD
+			overread(base);
+#endif
 		}
+		free(exact);
 		break;
 	}
 	fclose(f);
